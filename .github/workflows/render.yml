@@ -1,0 +1,85 @@
+name: Render video
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ["**.zip", "**.mp3", ".github/workflows/render.yml"]
+
+concurrency:
+  group: render-video
+  cancel-in-progress: true
+
+env:
+  SCALE: "1.5"   # 1.5 = 1080x1920, 1 = 720x1280
+  FPS: "30"
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v4
+      - name: ZIP ni ochish
+        run: |
+          ZIP=$(find . -maxdepth 1 -name '*.zip' ! -name 'ovoz*' | sort | tail -n 1)
+          if [ -z "$ZIP" ]; then echo "::error::Repository ichida loyiha ZIP fayli topilmadi"; exit 1; fi
+          mkdir -p project && unzip -oq "$ZIP" -d project
+          if [ ! -f project/render.js ]; then echo "::error::ZIP ichida render.js yoq"; exit 1; fi
+          # ixtiyoriy ovoz: 01.mp3, 02.mp3 ... (repo ildizida, voice/ papkada yoki ovoz.zip ichida)
+          if [ -f ovoz.zip ]; then unzip -oqj ovoz.zip -d project/voice; fi
+          find . voice -maxdepth 1 -regex '.*/[0-9][0-9]\.\(mp3\|wav\|m4a\)' -exec cp {} project/voice/ \; 2>/dev/null || true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-color-emoji
+      - run: npm install
+        working-directory: project
+      - run: npx playwright install --with-deps chromium
+        working-directory: project
+      - run: node render.js --shard ${{ matrix.shard }}/10
+        working-directory: project
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.shard }}
+          path: project/out/
+          retention-days: 1
+
+  join:
+    needs: render
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: ZIP ni ochish
+        run: |
+          ZIP=$(find . -maxdepth 1 -name '*.zip' ! -name 'ovoz*' | sort | tail -n 1)
+          if [ -z "$ZIP" ]; then echo "::error::Repository ichida loyiha ZIP fayli topilmadi"; exit 1; fi
+          mkdir -p project && unzip -oq "$ZIP" -d project
+          if [ ! -f project/render.js ]; then echo "::error::ZIP ichida render.js yoq"; exit 1; fi
+          # ixtiyoriy ovoz: 01.mp3, 02.mp3 ... (repo ildizida, voice/ papkada yoki ovoz.zip ichida)
+          if [ -f ovoz.zip ]; then unzip -oqj ovoz.zip -d project/voice; fi
+          find . voice -maxdepth 1 -regex '.*/[0-9][0-9]\.\(mp3\|wav\|m4a\)' -exec cp {} project/voice/ \; 2>/dev/null || true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: project/out
+          merge-multiple: true
+      - run: node render.js --final
+        working-directory: project
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sariq-koz-1-qism
+          path: project/out/part1.mp4
+      - name: MP4 ni Releases bo'limiga qo'yish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "video-${{ github.run_number }}-${{ github.run_attempt }}" project/out/part1.mp4 --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Sariq koz 1-qism (${{ github.run_number }})" --notes "Tayyor video"
